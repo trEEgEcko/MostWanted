@@ -1,1 +1,121 @@
+name: Patch NFSMW APK
 
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag of codepdbh/nfsmwpc-recompiled (empty = latest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download original APK and apktool
+        run: |
+          gh release download $TAG -R codepdbh/nfsmwpc-recompiled -p '*arm64.apk' -O orig.apk
+          gh release download -R iBotPeaches/Apktool -p 'apktool_*.jar' -O apktool.jar
+          ls -l orig.apk apktool.jar
+          java -jar apktool.jar --version
+
+      - name: Decode
+        run: java -jar apktool.jar d -f -o work orig.apk
+
+      - name: Patch (fullscreen cutout + quit exits app)
+        run: |
+          python3 - <<'PY'
+          import re, glob, os
+          d = "work"
+
+          # 1) Fullscreen: GameActivity theme with display-cutout mode
+          os.makedirs(f"{d}/res/values", exist_ok=True)
+          os.makedirs(f"{d}/res/values-v30", exist_ok=True)
+          def style(mode):
+              return ('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+                      '    <style name="NfsCutoutTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">\n'
+                      f'        <item name="android:windowLayoutInDisplayCutoutMode">{mode}</item>\n'
+                      '    </style>\n</resources>\n')
+          open(f"{d}/res/values/nfs_patch.xml", "w", encoding="utf-8").write(style("shortEdges"))
+          open(f"{d}/res/values-v30/nfs_patch.xml", "w", encoding="utf-8").write(style("always"))
+
+          mp = f"{d}/AndroidManifest.xml"
+          m = open(mp, encoding="utf-8").read()
+          t = re.search(r'<activity\b[^>]*android:name="[^"]*GameActivity"[^>]*>', m)
+          assert t, "GameActivity not found in manifest"
+          tag = t.group(0)
+          new = re.sub(r'\sandroid:theme="[^"]*"', "", tag)
+          new = new.replace("<activity", '<activity android:theme="@style/NfsCutoutTheme"', 1)
+          m = m.replace(tag, new, 1)
+          open(mp, "w", encoding="utf-8").write(m)
+          print("manifest:", new)
+
+          # 2) Quit: finish the Activity when the guest reports ExitProcess
+          files = glob.glob(f"{d}/smali*/com/nfsmw/androidevolved/GameActivity.smali")
+          assert files, "GameActivity.smali not found"
+          p = files[0]
+          s = open(p, encoding="utf-8").read().split("\n")
+          start = next((i for i, l in enumerate(s)
+                        if l.startswith(".method") and " setStatus(Ljava/lang/String;)V" in l), None)
+          assert start is not None, "setStatus not found"
+          loc = code = None
+          for j in range(start + 1, len(s)):
+              l = s[j].strip()
+              if l.startswith(".end method"):
+                  break
+              if loc is None and l.startswith(".locals"):
+                  loc = j
+              if code is None and re.match(r"(const|invoke|iget|iput|sget|sput|move|new-|return|if-|goto|check-cast|instance-of|:)", l):
+                  code = j
+                  break
+          assert loc is not None and code is not None, "setStatus layout unexpected"
+          n = int(s[loc].split()[1])
+          if n < 1:
+              s[loc] = "    .locals 1"
+          ins = [
+              "    if-eqz p1, :nfs_noexit",
+              '    const-string v0, "requested ExitProcess"',
+              "    invoke-virtual {p1, v0}, Ljava/lang/String;->contains(Ljava/lang/CharSequence;)Z",
+              "    move-result v0",
+              "    if-eqz v0, :nfs_noexit",
+              "    invoke-virtual {p0}, Lcom/nfsmw/androidevolved/GameActivity;->finishAndRemoveTask()V",
+              "    :nfs_noexit",
+          ]
+          s[code:code] = ins
+          open(p, "w", encoding="utf-8").write("\n".join(s))
+          print("smali patched:", p)
+          PY
+
+      - name: Build, align, sign
+        run: |
+          java -jar apktool.jar b work -o unsigned.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore nfs.keystore -storepass android -keypass android \
+            -alias nfs -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NFSMW Patched"
+          "$BT/apksigner" sign --ks nfs.keystore --ks-pass pass:android --ks-key-alias nfs \
+            --key-pass pass:android --out NFSMW-patched-arm64.apk aligned.apk
+          "$BT/apksigner" verify NFSMW-patched-arm64.apk
+          ls -l NFSMW-patched-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NFSMW-patched-arm64
+          path: NFSMW-patched-arm64.apk
+
+      - name: Publish release (direct APK download)
+        run: |
+          gh release create "patched-$(date +%Y%m%d-%H%M%S)" NFSMW-patched-arm64.apk \
+            -R "$GITHUB_REPOSITORY" --title "Patched APK (fullscreen + quit)" \
+            --notes "Release ${TAG:-latest} of codepdbh/nfsmwpc-recompiled with notch fullscreen and working Quit."
