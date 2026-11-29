@@ -95,6 +95,9 @@ jobs:
         run: |
           mkdir -p work/assets/ui
           unzip -o skin.zip -d work/assets/ui
+          # launcher icon art (adaptive icon layers) goes to res, not assets
+          mv work/assets/ui/icon_bg.png work/res/drawable-nodpi/ic_launcher_background.png
+          mv work/assets/ui/icon_fg.png work/res/drawable-nodpi/ic_launcher_foreground.png
           ls work/assets/ui
           python3 - <<'PY'
           import re, glob, os
@@ -119,6 +122,11 @@ jobs:
           new = re.sub(r'\sandroid:theme="[^"]*"', "", tag)
           new = new.replace("<activity", '<activity android:theme="@style/NfsCutoutTheme"', 1)
           m = m.replace(tag, new, 1)
+          # App name
+          at = re.search(r'<application\b[^>]*>', m)
+          assert at, "application tag not found"
+          na = re.sub(r'\sandroid:label="[^"]*"', "", at.group(0)).replace("<application", '<application android:label="Most Wanted"', 1)
+          m = m.replace(at.group(0), na, 1)
           open(mp, "w", encoding="utf-8").write(m)
           print("manifest:", new)
 
