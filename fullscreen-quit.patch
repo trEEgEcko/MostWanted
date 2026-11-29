@@ -1,0 +1,31 @@
+diff -ru a/android/app/src/main/cpp/main.cpp b/android/app/src/main/cpp/main.cpp
+--- a/android/app/src/main/cpp/main.cpp	2026-11-20 13:03:01.000000000 +0000
++++ b/android/app/src/main/cpp/main.cpp	2026-11-29 04:40:25.244400028 +0000
+@@ -443,6 +443,9 @@
+             if(status!=host.guestStatus){
+                 host.guestStatus=status;
+                 showStatus(app,("Datos accesibles: memoria interna/nfsmw\nVulkan 1.1: presentación activa\n"+status).c_str());
++                // In-game Quit makes the guest call ExitProcess; close the Activity too (onDestroy kills :game).
++                if(status.find("requested ExitProcess")!=std::string::npos||status.rfind("Entrada guest terminada",0)==0)
++                    ANativeActivity_finish(app->activity);
+             }
+             if (host.renderer.device&&!host.renderer.draw()) host.renderer.stop();
+         } catch (const std::exception& e) {
+diff -ru a/android/app/src/main/java/com/nfsmw/androidevolved/GameActivity.java b/android/app/src/main/java/com/nfsmw/androidevolved/GameActivity.java
+--- a/android/app/src/main/java/com/nfsmw/androidevolved/GameActivity.java	2026-11-20 13:03:01.000000000 +0000
++++ b/android/app/src/main/java/com/nfsmw/androidevolved/GameActivity.java	2026-11-29 04:40:25.244246424 +0000
+@@ -230,7 +230,13 @@
+             if(mode.getPhysicalWidth()==current.getPhysicalWidth()&&mode.getPhysicalHeight()==current.getPhysicalHeight())
+                 refresh=Math.max(refresh,mode.getRefreshRate());
+         android.view.WindowManager.LayoutParams windowParams=getWindow().getAttributes();
+-        windowParams.preferredRefreshRate=Math.min(120,refresh);getWindow().setAttributes(windowParams);
++        windowParams.preferredRefreshRate=Math.min(120,refresh);
++        // Draw under the camera cutout instead of letterboxing it (black strip on the notch side).
++        windowParams.layoutInDisplayCutoutMode=Build.VERSION.SDK_INT>=30?
++                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
++                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
++        getWindow().setAttributes(windowParams);
++        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
+         // Launcher options travel as extras; a direct start (adb, recents) falls back to the saved ones.
+         Intent launch = getIntent();
+         DisplayMetrics metrics = new DisplayMetrics(); getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
