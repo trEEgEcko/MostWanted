@@ -443,6 +443,9 @@ void android_main(android_app* app) {
             if(status!=host.guestStatus){
                 host.guestStatus=status;
                 showStatus(app,("Datos accesibles: memoria interna/nfsmw\nVulkan 1.1: presentación activa\n"+status).c_str());
+                // In-game Quit makes the guest call ExitProcess; close the Activity too (onDestroy kills :game).
+                if(status.find("requested ExitProcess")!=std::string::npos||status.rfind("Entrada guest terminada",0)==0)
+                    ANativeActivity_finish(app->activity);
             }
             if (host.renderer.device&&!host.renderer.draw()) host.renderer.stop();
         } catch (const std::exception& e) {
