@@ -83,7 +83,7 @@ jobs:
               }
           }
           JAVA
-          javac -source 8 -target 8 -Xlint:-options -bootclasspath "$SDK_JAR" -sourcepath "$SRC" -d classes "$NEW" helper/com/nfsmw/androidevolved/NfsPatch.java
+          javac --release 8 -cp "$SDK_JAR" -sourcepath "$SRC" -d classes "$NEW" helper/com/nfsmw/androidevolved/NfsPatch.java
           "$BT/d8" --lib "$SDK_JAR" --classpath classes --min-api 29 --output dexout \
             classes/com/nfsmw/androidevolved/RacingControlsView*.class classes/com/nfsmw/androidevolved/NfsPatch*.class
           ls -l dexout
