@@ -230,7 +230,13 @@ public final class GameActivity extends NativeActivity {
             if(mode.getPhysicalWidth()==current.getPhysicalWidth()&&mode.getPhysicalHeight()==current.getPhysicalHeight())
                 refresh=Math.max(refresh,mode.getRefreshRate());
         android.view.WindowManager.LayoutParams windowParams=getWindow().getAttributes();
-        windowParams.preferredRefreshRate=Math.min(120,refresh);getWindow().setAttributes(windowParams);
+        windowParams.preferredRefreshRate=Math.min(120,refresh);
+        // Draw under the camera cutout instead of letterboxing it (black strip on the notch side).
+        windowParams.layoutInDisplayCutoutMode=Build.VERSION.SDK_INT>=30?
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(windowParams);
+        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
         // Launcher options travel as extras; a direct start (adb, recents) falls back to the saved ones.
         Intent launch = getIntent();
         DisplayMetrics metrics = new DisplayMetrics(); getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
