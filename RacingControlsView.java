@@ -124,10 +124,53 @@ final class RacingControlsView extends View {
             next.setDataSource(tracks[track].getPath());
             next.setOnCompletionListener(p->{failures=0;skip();});
             next.setOnErrorListener((p,what,extra)->{failures++;skip();return true;});
+            float v=volume(layouts.getInt("musicVolume",100));next.setVolume(v,v);
             next.prepare();next.start();music=next;
         } catch(java.io.IOException|RuntimeException e) {next.release();failures++;skip();}
     }
     private void skip() {track=(track+1)%tracks.length;playTrack();}
+    private static float volume(int percent) {float v=percent/100f;return v*v;}
+    private void showMusic() {
+        Context c=getContext();
+        android.widget.LinearLayout box=new android.widget.LinearLayout(c);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad=(int)(20*getResources().getDisplayMetrics().density);box.setPadding(pad,pad,pad,0);
+        android.widget.TextView title=new android.widget.TextView(c);
+        android.widget.LinearLayout buttons=new android.widget.LinearLayout(c);
+        for(int step:new int[]{-1,1}) {
+            android.widget.Button button=new android.widget.Button(c);
+            button.setText(step<0?"Previous":"Next");
+            button.setOnClickListener(view->{
+                if(music==null)updateMusic(true);
+                if(tracks!=null&&tracks.length>0) {track=Math.floorMod(track+step,tracks.length);failures=0;playTrack();}
+                showTrack(title);
+            });
+            buttons.addView(button,new android.widget.LinearLayout.LayoutParams(0,-2,1));
+        }
+        android.widget.TextView label=new android.widget.TextView(c);
+        android.widget.SeekBar bar=new android.widget.SeekBar(c);
+        bar.setMax(100);bar.setProgress(layouts.getInt("musicVolume",100));
+        label.setText("Volume: "+bar.getProgress()+"%");
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b,int value,boolean user) {
+                label.setText("Volume: "+value+"%");layouts.edit().putInt("musicVolume",value).apply();
+                if(music!=null) {float v=volume(value);music.setVolume(v,v);}
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) {}
+        });
+        box.addView(title);box.addView(buttons);box.addView(label);box.addView(bar);
+        if(tracks==null) {updateMusic(true);updateMusic(false);}
+        showTrack(title);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(c);scroll.addView(box);
+        AlertDialog dialog=new AlertDialog.Builder(c).setTitle("Race music").setView(scroll).setNegativeButton(tr("Cerrar"),null).show();
+        // A track previewed here stops with the dialog (or Home); racing resumes it.
+        dialog.setOnDismissListener(d->updateMusic(lastGameMode&&isAttachedToWindow()));
+        dialog.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focused->{if(!focused)updateMusic(false);});
+    }
+    private void showTrack(android.widget.TextView title) {
+        title.setText(music!=null?tracks[track].getName():tracks!=null&&tracks.length>0?"Press Next to play":"MP3 folder: nfsmw/music");
+    }
     @Override protected void onAttachedToWindow() {super.onAttachedToWindow();if(lastGameMode)updateMusic(true);}
     @Override protected void onDetachedFromWindow() {updateMusic(false);super.onDetachedFromWindow();}
     boolean isDriving() {return racing&&!editing&&!hiddenByGamepad;}
@@ -405,9 +448,9 @@ final class RacingControlsView extends View {
     }
     private void showOptions() {
         new AlertDialog.Builder(getContext()).setTitle(tr("Opciones de controles"))
-                .setItems(Lang.t(getContext(),new String[]{"Estilo: clásico / Xbox / PlayStation","Conducción por inclinación","Límite de FPS","Guardar layout con nombre","Cargar layout personalizado"}),(dialog,which)->{
+                .setItems(Lang.t(getContext(),new String[]{"Estilo: clásico / Xbox / PlayStation","Conducción por inclinación","Límite de FPS","Guardar layout con nombre","Cargar layout personalizado","Race music"}),(dialog,which)->{
                     if(which==0)chooseStyle();else if(which==1)configureTilt.run();
-                    else if(which==2)configureFrameLimit.run();else if(which==3)saveNamedLayout();else loadNamedLayout();
+                    else if(which==2)configureFrameLimit.run();else if(which==3)saveNamedLayout();else if(which==4)loadNamedLayout();else showMusic();
                 }).setNegativeButton(tr("Cerrar"),null).show();
     }
     private void chooseStyle() {
