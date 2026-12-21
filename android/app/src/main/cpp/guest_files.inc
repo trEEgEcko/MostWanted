@@ -2,7 +2,8 @@ std::string guestWorkingDirectory="C:\\nfsmw";
 void logicalDrives(){ret(4,0);}
 void driveType(){auto path=lower(guestString(arg(0)));ret(path.empty()||path.rfind("c:",0)==0?3:1,1);}
 uint32_t fileError(){switch(errno){case ENOENT:return 2;case EACCES:case EPERM:return 5;case EEXIST:return 80;case ENOSPC:return 112;case EBADF:return 6;default:return 1;}}
-std::filesystem::path gamePath(std::string guest){
+// mods: false for writes and logical names, which stay in the game folder (game_mods.h).
+std::filesystem::path gamePath(std::string guest,bool mods=true){
     std::replace(guest.begin(),guest.end(),'\\','/');auto normalized=lower(guest);
     if(normalized=="c:/nfsmw")guest.clear();
     else if(normalized.rfind("c:/nfsmw/",0)==0)guest=guest.substr(9);
@@ -15,11 +16,13 @@ std::filesystem::path gamePath(std::string guest){
     }
     else {if(!guest.empty()&&guest.front()=='/')guest.erase(0,1);else{auto current=guestWorkingDirectory.substr(8);std::replace(current.begin(),current.end(),'\\','/');if(!current.empty())guest=current+"/"+guest;}}
     auto relative=std::filesystem::path(guest).lexically_normal();for(const auto& part:relative)if(part=="..")throw GuestStop("Guest path leaves nfsmw: "+guest);
+    if(mods)if(auto* mod=gameMods.find(relative,"NFSMW"))return mod->path;
     auto result=std::filesystem::path(hostGameRoot);
     for(const auto& part:relative){if(part==".")continue;std::error_code error;bool found=false;
         for(auto& entry:std::filesystem::directory_iterator(result,error))if(lower(entry.path().filename().string())==lower(part.string())){result=entry.path();found=true;break;}
         if(!found)result/=part;
     }
+    if(std::error_code error;mods&&!std::filesystem::exists(result,error))result=fileInOtherLanguage(result,"NFSMW");
     auto root=std::filesystem::weakly_canonical(hostGameRoot);auto resolved=std::filesystem::weakly_canonical(result);
     auto check=resolved.lexically_relative(root);for(const auto& part:check)if(part=="..")throw GuestStop("Guest symlink leaves data root");return resolved;
 }
@@ -40,20 +43,29 @@ void fileType(){
     lastError=6;ret(0,1);
 }
 void longPath(){
-    auto path=gamePath(guestString(arg(0)));std::error_code error;if(!std::filesystem::exists(path,error)){lastError=2;ret(0,3);return;}
+    auto guestPath=guestString(arg(0));auto path=gamePath(guestPath,false);std::error_code error;if(!std::filesystem::exists(path,error)&&!std::filesystem::exists(gamePath(guestPath),error)){lastError=2;ret(0,3);return;}
     auto relative=path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot)).string();
     std::string result="C:\\nfsmw";if(relative!="."&&!relative.empty())result+="\\"+relative;std::replace(result.begin(),result.end(),'/','\\');
     if(arg(2)<=result.size()){ret(result.size()+1,3);return;}std::memcpy(ptr(arg(1),result.size()+1),result.c_str(),result.size()+1);ret(result.size(),3);
 }
 void createFile(){
-    auto path=gamePath(guestString(arg(0)));uint32_t access=arg(1),disposition=arg(4),flags=arg(5);
+    uint32_t access=arg(1),disposition=arg(4),flags=arg(5);auto path=gamePath(guestString(arg(0)),disposition==3&&!(access&0x40000000u));
     if(flags&0x40000000u)throw GuestStop("Overlapped CreateFile requires asynchronous file service");
     int options=access&0x40000000u?(access&0x80000000u?O_RDWR:O_WRONLY):O_RDONLY;
     switch(disposition){case 1:options|=O_CREAT|O_EXCL;break;case 2:options|=O_CREAT|O_TRUNC;break;case 3:break;case 4:options|=O_CREAT;break;case 5:options|=O_TRUNC;break;default:lastError=87;ret(UINT32_MAX,7);return;}
     bool existed=std::filesystem::exists(path);
-    int descriptor=disposition==3&&!(access&0x40000000u)&&discCheckSwitch(path) ? ::open("/dev/null",O_RDONLY|O_CLOEXEC) : ::open(path.c_str(),options|O_CLOEXEC,0600);
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSMW","Guest file %s access=%x disposition=%u",path.filename().string().c_str(),access,disposition);
-    if(descriptor<0){lastError=fileError();ret(UINT32_MAX,7);return;}uint32_t handle=nextFileHandle++;fileHandles.emplace(handle,descriptor);lastError=(disposition==2||disposition==4)&&existed?183:0;ret(handle,7);
+    int descriptor=disposition==3&&!(access&0x40000000u)&&discCheckSwitch(path) ? ::open("/dev/null",O_RDONLY|O_CLOEXEC) : ::open(path.c_str(),options|O_CLOEXEC,0600);int openError=errno;
+    // The size names the edition of a data file: players whose game stops at the
+    // same place on every start (MW #1020: right after the language pack) can then
+    // be compared with a working copy.
+    struct stat status{};long long bytes=descriptor>=0&&fstat(descriptor,&status)==0?static_cast<long long>(status.st_size):-1;
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSMW","Guest file %s access=%x disposition=%u size=%lld",path.filename().string().c_str(),access,disposition,bytes);
+    errno=openError;
+    if(descriptor<0&&errno==ENOENT&&disposition==3&&!(access&0x40000000u)&&isLocaleFile(path)){descriptor=openEmptyLocale();if(descriptor<0)errno=ENOENT;}
+    if(descriptor<0&&disposition==3){crashReport.missing(path.filename().string().c_str());errno=openError;}
+    if(descriptor<0){lastError=fileError();ret(UINT32_MAX,7);return;}uint32_t handle=nextFileHandle++;fileHandles.emplace(handle,descriptor);
+    {struct stat opened{};crashReport.opened(handle,path.filename().string().c_str(),fstat(descriptor,&opened)?-1:static_cast<long long>(opened.st_size));}
+    lastError=(disposition==2||disposition==4)&&existed?183:0;ret(handle,7);
 }
 void readFile(){
     auto file=fileHandles.find(arg(0));if(file==fileHandles.end()){lastError=6;ret(0,5);return;}if(arg(4))throw GuestStop("Overlapped ReadFile pending");
@@ -78,6 +90,7 @@ void readFile(){
             ssize_t length=::readlink(link,name,sizeof name-1);const char* base=length>0?std::strrchr(name,'/'):nullptr;
             NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSMW","Guest ReadFile short: %s wanted %u at %lld, got %u, file size %lld",
                 base?base+1:"?",unsigned(arg(2)),(long long)start,unsigned(total),(long long)status.st_size);}}
+    crashReport.read(arg(0),static_cast<long long>(start),arg(2),total);
     if(arg(3))write32(arg(3),total);ret(1,5);
 }
 void writeFile(){
@@ -134,12 +147,16 @@ bool filePatternMatches(std::string pattern,std::string name){
         else if(star!=std::string::npos){p=star+1;n=++retry;}else return false;
     }while(p<pattern.size()&&pattern[p]=='*')++p;return p==pattern.size();
 }
+int64_t guestFileSeconds(int64_t seconds){return std::clamp<int64_t>(seconds,2*86400,0x7fffffffll-2*86400);}
 bool writeFindData(uint32_t out,const std::filesystem::path& path){
     if(!out||!memory->writable(out,320)){lastError=87;return false;}
     struct stat status{};if(::stat(path.c_str(),&status)){lastError=fileError();return false;}
     auto name=path.filename().string();if(name.size()>=260){lastError=206;return false;}
     std::memset(ptr(out,320),0,320);write32(out,S_ISDIR(status.st_mode)?0x10:0x20);
-    auto time=[&](uint32_t offset,int64_t seconds){uint64_t ticks=(seconds+11644473600ll)*10000000ull;std::memcpy(ptr(out+offset,8),&ticks,8);};
+    // The C runtime of the games turns a date outside 1970-2038, in local time, into -1 and
+    // then into a null pointer (U2 0x6FC2CF, listing saves). Files copied without a date
+    // carry 1970-01-01 UTC, which is 1969 in the Americas.
+    auto time=[&](uint32_t offset,int64_t seconds){seconds=guestFileSeconds(seconds);uint64_t ticks=(seconds+11644473600ll)*10000000ull;std::memcpy(ptr(out+offset,8),&ticks,8);};
     time(4,status.st_ctime);time(12,status.st_atime);time(20,status.st_mtime);
     uint64_t size=S_ISDIR(status.st_mode)?0:uint64_t(status.st_size);write32(out+28,size>>32);write32(out+32,uint32_t(size));
     std::memcpy(ptr(out+44,name.size()+1),name.c_str(),name.size()+1);return true;
@@ -168,12 +185,12 @@ void findNextFile(){auto found=fileSearches.find(arg(0));if(found==fileSearches.
     if(!writeFindData(arg(1),search.paths[search.next])){ret(0,2);return;}++search.next;ret(1,2);
 }
 void findClose(){if(!fileSearches.erase(arg(0))){lastError=6;ret(0,1);return;}ret(1,1);}
-void createDirectory(){if(arg(1))throw GuestStop("CreateDirectory security attributes pending");auto path=gamePath(guestString(arg(0)));
+void createDirectory(){if(arg(1))throw GuestStop("CreateDirectory security attributes pending");auto path=gamePath(guestString(arg(0)),false);
     if(::mkdir(path.c_str(),0700)){lastError=errno==EEXIST?183:fileError();ret(0,2);return;}ret(1,2);
 }
 void fullPathName(){
     auto requested=guestString(arg(0));if(requested.empty()){lastError=123;ret(0,4);return;}
-    auto path=gamePath(requested);auto relative=path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot)).string();
+    auto path=gamePath(requested,false);auto relative=path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot)).string();
     std::string logical="C:\\nfsmw";if(relative!="."&&!relative.empty())logical+="\\"+relative;
     std::replace(logical.begin(),logical.end(),'/','\\');if(requested.back()=='/'||requested.back()=='\\')logical+='\\';
     uint32_t capacity=arg(1),out=arg(2),part=arg(3);if(capacity<=logical.size()){ret(uint32_t(logical.size()+1),4);return;}
@@ -183,17 +200,17 @@ void fullPathName(){
 }
 // DeleteFileA / MoveFileA inside the game folder (gamePath refuses anything outside it).
 void deleteFile(){
-    auto path=gamePath(guestString(arg(0)));
+    auto path=gamePath(guestString(arg(0)),false);
     if(::unlink(path.c_str())){lastError=fileError();ret(0,1);return;}
     lastError=0;ret(1,1);
 }
 void removeDirectory(){
-    auto path=gamePath(guestString(arg(0)));
+    auto path=gamePath(guestString(arg(0)),false);
     if(::rmdir(path.c_str())){lastError=errno==ENOTEMPTY||errno==EEXIST?145:fileError();ret(0,1);return;}  // ERROR_DIR_NOT_EMPTY
     lastError=0;ret(1,1);
 }
 void moveFile(){
-    auto from=gamePath(guestString(arg(0))),to=gamePath(guestString(arg(1)));
+    auto from=gamePath(guestString(arg(0)),false),to=gamePath(guestString(arg(1)),false);
     struct stat status{};if(!::stat(to.c_str(),&status)){lastError=183;ret(0,2);return;}  // ERROR_ALREADY_EXISTS
     if(::rename(from.c_str(),to.c_str())){lastError=fileError();ret(0,2);return;}
     lastError=0;ret(1,2);
@@ -203,7 +220,7 @@ void fileTime(){
     auto file=fileHandles.find(arg(0));struct stat status{};
     if(file==fileHandles.end()){lastError=6;ret(0,4);return;}
     if(fstat(file->second,&status)){lastError=fileError();ret(0,4);return;}
-    auto ticks=[](const timespec& time){return uint64_t(time.tv_sec)*10000000ull+uint64_t(time.tv_nsec)/100u+116444736000000000ull;};
+    auto ticks=[](const timespec& time){return uint64_t(guestFileSeconds(time.tv_sec))*10000000ull+uint64_t(time.tv_nsec)/100u+116444736000000000ull;};
     uint64_t values[3]={ticks(status.st_mtim),ticks(status.st_atim),ticks(status.st_mtim)};  // no creation time: use the last write
     for(unsigned i=0;i<3;++i)if(arg(1+i))std::memcpy(ptr(arg(1+i),8),&values[i],8);
     lastError=0;ret(1,4);

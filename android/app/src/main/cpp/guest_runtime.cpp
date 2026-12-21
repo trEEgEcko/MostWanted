@@ -1,4 +1,7 @@
 #include "game_log.h"
+#include "crash_report.h"
+#include "game_language.h"
+#include "game_mods.h"
 #include "host_performance.h"
 #include <initializer_list>
 #include <set>
@@ -174,8 +177,9 @@ uint32_t read32(uint32_t va);
 struct GuestThreadTrace {
     std::atomic<uint32_t> func{0},handle{0},esp{0};std::atomic<const char*> wait{nullptr};
     std::array<std::atomic<uint32_t>,8> held{};  // critical sections this thread owns (outermost entries)
-    void hold(uint32_t cs){for(auto& slot:held){uint32_t empty=0;if(slot.compare_exchange_strong(empty,cs))return;}}
-    void release(uint32_t cs){for(auto& slot:held){uint32_t value=cs;if(slot.compare_exchange_strong(value,0))return;}}
+    unsigned holding=0;  // outermost critical sections owned, read only by this thread
+    void hold(uint32_t cs){++holding;for(auto& slot:held){uint32_t empty=0;if(slot.compare_exchange_strong(empty,cs))return;}}
+    void release(uint32_t cs){if(holding)--holding;for(auto& slot:held){uint32_t value=cs;if(slot.compare_exchange_strong(value,0))return;}}
 };
 std::mutex threadTracesMutex;
 std::map<uint32_t,std::shared_ptr<GuestThreadTrace>> threadTraces;
@@ -247,11 +251,32 @@ void checkGuestProgress() {
     // 3 ms and the others 500 us: every handover wakes the queued threads in
     // turn, and with 500 us slices the Underground 2 render thread spent 56%
     // of its wall time waiting to get the machine back (Redmi Note 8).
-    static unsigned checkpoints=0;
-    if((++checkpoints&63u)==0){
+    //
+    // The clock is read every `interval` checkpoints, adapted to keep the reads
+    // 50-200 us apart: SoCs with Cortex-A73 cores (Snapdragon 680/665, Helio
+    // P60, Exynos 9611) have no vDSO clock (ARM erratum 858921), so each read is
+    // a system call of ~1 us, and a fixed 1-in-64 read cost them several percent
+    // of the guest thread. Each thread adapts its own interval: shared (0.1.18),
+    // the main thread on a fast core raised it to 4096, and a worker on a little
+    // core of a Helio G85/G99 then ran several times its slice before looking at
+    // the clock, while the main thread waited for the machine.
+    //
+    // A thread inside a guest critical section keeps the machine up to 300 us
+    // past its slice: Most Wanted's loader and main threads take two sections in
+    // opposite orders, and a handover between the two acquisitions deadlocked the
+    // loading screen (MW #951, #1058). The window is a few microseconds; 1 ms
+    // (0.1.18) also lengthened the slices of workers on little cores.
+    thread_local unsigned checkpoints=0,interval=64;
+    thread_local std::chrono::steady_clock::time_point lastClockCheck{};
+    if(++checkpoints>=interval){
+        checkpoints=0;
         auto now=std::chrono::steady_clock::now();
+        auto gap=now-lastClockCheck;lastClockCheck=now;
+        if(gap<std::chrono::microseconds(50)){if(interval<1024u)interval*=2;}
+        else if(gap>std::chrono::microseconds(200)&&interval>64u)interval/=2;
         if(now>bootDeadline)throw GuestStop("CRT bring-up time budget reached at "+hex(g_cur_func));
         auto slice=renderThread?std::chrono::microseconds(3000):std::chrono::microseconds(500);
+        if(currentTrace().holding)slice+=std::chrono::microseconds(300);
         if(now-machine.acquired>=slice){pollGuestNetwork();if(machine.hasWaiters())yieldGuestMachine();}
     }
     if(!guestThreadFault.empty())throw GuestStop(guestThreadFault);
@@ -335,13 +360,13 @@ void d3dDispatch(){
     // instead of copying 128 bytes for each D3D9 call.
     const uint32_t* args=static_cast<const uint32_t*>(ptr(g_esp+4,128));uint32_t count=0;uint32_t token=d3dToken;
     static uint64_t bridgeCalls=0;static std::chrono::nanoseconds bridgeTime{},presentTime{};
-    // Time one call in 64 (and every Present) so the statistic does not cost
+    // Time one call in 256 (and every Present) so the statistic does not cost
     // two clock reads on each of the ~40k calls in a race frame.
-    bool timed=(++bridgeCalls&63u)==0||token==0x7e002110u;
+    bool timed=(++bridgeCalls&255u)==0||token==0x7e002110u;
     std::chrono::steady_clock::time_point bridgeStart;if(timed)bridgeStart=std::chrono::steady_clock::now();uint32_t result;
     try{result=dispatchGuestD3D9(token,args,&count);}catch(...){
         NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSMW","D3D9 guest caller=%08x stack=%08x token=%08x self=%08x",g_cur_func,g_esp,token,args[0]);throw;}
-    if(timed){auto spent=std::chrono::steady_clock::now()-bridgeStart;bridgeTime+=token==0x7e002110u?spent:spent*64;presentTime+=token==0x7e002110u?spent:std::chrono::nanoseconds{};}
+    if(timed){auto spent=std::chrono::steady_clock::now()-bridgeStart;bridgeTime+=token==0x7e002110u?spent:spent*256;presentTime+=token==0x7e002110u?spent:std::chrono::nanoseconds{};}
     if(token==0x7e002110u){nfs_widescreen_apply_frame_rate();lastPresentMs=steadyMs();startStallWatch();}
     if(token==0x7e002110u&&result==0){
         static FramePacer pacer;
@@ -371,6 +396,8 @@ uint32_t callGuest(uint32_t va,const uint32_t* args,size_t count,uint32_t cleanu
 inline uint32_t callGuest(uint32_t va,std::initializer_list<uint32_t> args,uint32_t cleanup=0,bool threadStart=false){return callGuest(va,args.begin(),args.size(),cleanup,threadStart);}
 inline uint32_t callGuest(uint32_t va,const std::vector<uint32_t>& args,uint32_t cleanup=0,bool threadStart=false){return callGuest(va,args.data(),args.size(),cleanup,threadStart);}
 #include "guest_threads.inc"
+GameMods gameMods;  // the mods folder (game_mods.h)
+CrashReport crashReport;  // crash_report.h
 #include "guest_files.inc"
 #include "guest_kernel.inc"
 #include "guest_input.inc"
@@ -784,11 +811,13 @@ std::string connectGuestRuntime(const char* executable) {
         recomp_yield_hook=checkGuestProgress;
         memory=std::make_unique<GuestMemory>();
         hostGameRoot=std::string(executable); hostGameRoot=hostGameRoot.substr(0,hostGameRoot.find_last_of('/'));
+        gameMods.scan(hostGameRoot,"NFSMW");
         g_mem_base=reinterpret_cast<ptrdiff_t>(memory->base());
         testGuestHeaps(*memory);
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSMW","Guest heaps passed ownership, realloc preservation, zero tail, in-place failure and reuse checks");
         heaps=std::make_unique<GuestHeaps>(*memory);
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+        crashReport.install("NFSMW",memory->base(),GuestMemory::size,{&g_eax,&g_ecx,&g_edx,&g_ebx,&g_esp,&g_ebp,&g_esi,&g_edi,&g_cur_func});
         configureD3D9Bridge(memory->base(),allocate,freeD3DGuest);
 #endif
         loadImage(executable);
@@ -827,6 +856,7 @@ std::string connectGuestRuntime(const char* executable) {
         return "Entrada guest terminada: "+std::to_string(result);
     } catch (const std::exception& e) {
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSMW","Guest integration boundary: %s",e.what());
+        if(!std::strstr(e.what(),"ExitProcess("))crashReport.logFiles();
         joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
         shutdownD3D9Bridge();
@@ -892,6 +922,7 @@ void setGuestNetworkIdentity(uint64_t identity){
     for(unsigned i=0;i<6;++i)guestNetworkMac[i]=uint8_t(identity>>(8*i));
     guestNetworkMac[0]=(guestNetworkMac[0]&0xfcu)|2u; // locally administered, unicast
 }
+void setGuestMods(bool enabled){std::lock_guard<MachineMutex> lock(machine);if(!memory)gameMods.setEnabled(enabled);}
 void setGuestWidescreen(bool enabled){std::lock_guard<MachineMutex> lock(machine);if(!memory)guestWidescreen=enabled;}
 void setGuestLanguage(const char* language){
     std::lock_guard<MachineMutex> lock(machine);if(memory)return;

@@ -150,6 +150,20 @@ final class Lang {
                 "A GPU deste telefone não aguenta a resolução nativa ou 75%: o jogo fica lento e o som corta. Usar resolução de 50%? Você pode mudar depois em Opções.");
         add("Usar ajustes ligeros", "Use light settings", "Usar ajustes leves");
         add("Jugar así", "Play like this", "Jogar assim");
+        add("Versión de 64 bits disponible", "64-bit version available", "Versão de 64 bits disponível");
+        add("Tu teléfono es de 64 bits, pero tienes instalado el APK de 32 bits (armeabi-v7a). El APK arm64 va más rápido y admite drivers Turnip y PanVK. Se instala encima de esta versión y conserva tus partidas y ajustes.",
+            "Your phone is 64-bit, but the 32-bit APK (armeabi-v7a) is installed. The arm64 APK runs faster and supports Turnip and PanVK drivers. It installs over this version and keeps your saves and settings.",
+            "Seu telefone é de 64 bits, mas o APK de 32 bits (armeabi-v7a) está instalado. O APK arm64 é mais rápido e aceita drivers Turnip e PanVK. Ele é instalado por cima desta versão e mantém seus saves e ajustes.");
+        add("Descargar arm64", "Download arm64", "Baixar arm64");
+        add("Mods (carpeta mods)", "Mods (mods folder)", "Mods (pasta mods)");
+        add("Activados · se cargan los de la carpeta mods", "On · loads the mods folder", "Ativados · carrega a pasta mods");
+        add("Desactivados · juego original", "Off · original game", "Desativados · jogo original");
+        add("Mods: %s", "Mods: %s", "Mods: %s");
+        add("Mods desactivados en Opciones (%d en la carpeta)", "Mods off in Options (%d in the folder)", "Mods desativados nas Opções (%d na pasta)");
+        add("Mods no compatibles", "Unsupported mods", "Mods não compatíveis");
+        add("Estos archivos de la carpeta mods son programas (.asi, .dll o .exe) y no pueden funcionar en Android: el juego es una traducción del ejecutable original. Se ignoran. Los mods de datos (coches, texturas, vinilos...) sí funcionan.\n\n%s",
+            "These files in the mods folder are programs (.asi, .dll or .exe) and cannot run on Android: the game is a translation of the original executable. They are ignored. Data mods (cars, textures, vinyls...) do work.\n\n%s",
+            "Estes arquivos da pasta mods são programas (.asi, .dll ou .exe) e não funcionam no Android: o jogo é uma tradução do executável original. Eles são ignorados. Mods de dados (carros, texturas, vinis...) funcionam.\n\n%s");
         add("Cerrar", "Close", "Fechar");
         add("El modo online del juego (EA Nation) se conecta a este servidor de la comunidad en lugar de los servidores de EA, ya cerrados.",
                 "The game's online mode (EA Nation) connects to this community server instead of EA's servers, which are closed.",
@@ -197,9 +211,11 @@ final class Lang {
         add("Reportar en GitHub", "Report on GitHub", "Reportar no GitHub");
         add("Ahora no", "Not now", "Agora não");
         add("Preparando el registro…", "Preparing the log…", "Preparando o registro…");
-        add("El registro completo se ha guardado en:\n%s\n\nSe abrirá la issue en GitHub con un resumen técnico ya escrito. Describe qué pasó y, si puedes, adjunta ese ZIP (GitHub no permite adjuntarlo automáticamente).",
-                "The full log was saved to:\n%s\n\nA GitHub issue will open with a technical summary already written. Describe what happened and, if you can, attach that ZIP (GitHub does not allow attaching it automatically).",
-                "O registro completo foi salvo em:\n%s\n\nUma issue será aberta no GitHub com um resumo técnico já escrito. Descreva o que aconteceu e, se puder, anexe esse ZIP (o GitHub não permite anexá-lo automaticamente).");
+        add("Se abrirá GitHub con las líneas de error del juego ya escritas. Solo tienes que contar qué pasó y pulsar el botón para enviar; no hace falta adjuntar nada.\n\nEl texto será público: incluye el modelo de tu móvil y el registro del juego. Un registro más largo queda copiado, por si te lo piden: basta con pegarlo en un comentario.",
+                "GitHub will open with the game's error lines already written. Just tell us what happened and press the button to send it; there is nothing to attach.\n\nThe text will be public: it includes your phone model and the game's log. A longer log is left copied in case you are asked for it: just paste it in a comment.",
+                "O GitHub será aberto com as linhas de erro do jogo já escritas. Basta contar o que aconteceu e tocar no botão para enviar; não é preciso anexar nada.\n\nO texto será público: inclui o modelo do seu celular e o registro do jogo. Um registro mais longo fica copiado, caso alguém peça: basta colá-lo em um comentário.");
+        add("Guardar ZIP", "Save ZIP", "Salvar ZIP");
+        add("Guardado en: ", "Saved to: ", "Salvo em: ");
         add("Abrir GitHub", "Open GitHub", "Abrir GitHub");
         add("No se pudo preparar el registro: ", "Could not prepare the log: ", "Não foi possível preparar o registro: ");
         add("No hay un navegador para abrir %s", "No browser available to open %s", "Não há navegador para abrir %s");

@@ -209,6 +209,13 @@ public final class LauncherActivity extends Activity {
                 : ready ? tr("Memoria interna/nfsmw")
                 : nested != null ? tr("Los archivos están en «%s»: mueve su contenido directamente a memoria interna/nfsmw.", nested)
                 : tr("Copia los archivos de tu juego (Speed.exe y sus carpetas) dentro de:\n%s", root.getAbsolutePath()));
+        if (ready) {
+            // The mods folder (GameMods): created with its instructions, its mods listed here.
+            GameMods.prepare();
+            List<String> mods = GameMods.names();
+            if (!mods.isEmpty()) addCheck(GameOptions.get(this, GameOptions.MODS).equals("on")
+                    ? tr("Mods: %s", String.join(", ", mods)) : tr("Mods desactivados en Opciones (%d en la carpeta)", mods.size()), true, true);
+        }
         play.setEnabled(ready);
         play.setAlpha(ready ? 1f : .45f);
         access.setVisibility(allowed ? View.GONE : View.VISIBLE);
@@ -496,27 +503,44 @@ public final class LauncherActivity extends Activity {
     }
 
     /**
-     * Builds the report ZIP, saves it to Download/NFSMW and opens a pre-filled GitHub issue. GitHub
-     * cannot take an attachment through the link, so the issue already carries a technical summary
-     * and the player is told where the ZIP is to attach it.
+     * Opens a GitHub issue with the error lines of the last session already written: most players
+     * cannot attach a file. The longer log is left on the clipboard, and the full ZIP can still be
+     * saved when a developer asks for it.
      */
     private void prepareReport(String crash) {
         status.setText(tr("Preparando el registro…"));
         worker.execute(() -> {
             try {
-                File report = Diagnostics.createReport(this);
-                String location = Diagnostics.saveToDownloads(this, report);
-                Uri issue = Diagnostics.issueUri(this, crash, location);
+                Diagnostics.Issue issue = Diagnostics.issue(this, crash);
                 main.post(() -> {
                     refresh();
+                    if (isFinishing() || isDestroyed()) return;
                     new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                             .setTitle(tr("Reportar en GitHub"))
-                            .setMessage(tr("El registro completo se ha guardado en:\n%s\n\nSe abrirá la issue en GitHub con un resumen técnico ya escrito. Describe qué pasó y, si puedes, adjunta ese ZIP (GitHub no permite adjuntarlo automáticamente).", location))
-                            .setPositiveButton(tr("Abrir GitHub"), (dialog, which) -> openUrl(issue))
+                            .setMessage(tr("Se abrirá GitHub con las líneas de error del juego ya escritas. Solo tienes que contar qué pasó y pulsar el botón para enviar; no hace falta adjuntar nada.\n\nEl texto será público: incluye el modelo de tu móvil y el registro del juego. Un registro más largo queda copiado, por si te lo piden: basta con pegarlo en un comentario."))
+                            .setPositiveButton(tr("Abrir GitHub"), (dialog, which) -> {
+                                try {
+                                    ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
+                                            android.content.ClipData.newPlainText("log", issue.log));
+                                } catch (RuntimeException ignored) { }  // only a convenience
+                                openUrl(issue.uri);
+                            })
+                            .setNeutralButton(tr("Guardar ZIP"), (dialog, which) -> saveReportZip())
                             .setNegativeButton(tr("Cancelar"), null).show();
                 });
             } catch (Exception error) {
                 main.post(() -> { refresh(); message(tr("Reportar un problema"), tr("No se pudo preparar el registro: ") + error.getMessage()); });
+            }
+        });
+    }
+
+    private void saveReportZip() {
+        worker.execute(() -> {
+            try {
+                String location = Diagnostics.saveToDownloads(this, Diagnostics.createReport(this));
+                main.post(() -> message(tr("Guardar ZIP"), tr("Guardado en: ") + location));
+            } catch (Exception error) {
+                main.post(() -> message(tr("Reportar un problema"), tr("No se pudo preparar el registro: ") + error.getMessage()));
             }
         });
     }
@@ -529,6 +553,8 @@ public final class LauncherActivity extends Activity {
     // ---- Launch ----------------------------------------------------------------------------------------
 
     private void play() {
+        if (suggest64BitApk()) return;
+        if (warnUnsupportedMods()) return;
         if (suggestLighterSettings()) return;
         if (android.os.Process.is64Bit() && GpuDrivers.selected(this) != null) probeDriver(true);
         else launch();
@@ -540,6 +566,39 @@ public final class LauncherActivity extends Activity {
     private static final String[] WEAK_GPU_SOCS = {"MT6855", "MT6765", "MT6762", "MT6768", "MT6769", "MT6785",
             "MT6789", "MT6833", "MT6835", "T606", "T612", "T616", "T618", "UMS9230", "SC9863", "SM6225", "SM4350",
             "SM4450", "SM6115"};
+
+    // A 64-bit phone running the 32-bit APK: slower code and no Turnip/PanVK drivers.
+    // About 40 reports in two weeks came from such phones (Dimensity 7050, Helio G85/G99,
+    // Snapdragon 4 Gen 2). The arm64 APK installs over this one and keeps the saves.
+    // Asked once.
+    // .asi/.dll/.exe files in the mods folder cannot run: the game is the lifted original
+    // executable. Said once for each set of such files.
+    private boolean warnUnsupportedMods() {
+        if (!GameOptions.get(this, GameOptions.MODS).equals("on")) return false;
+        List<String> code = GameMods.unsupported();
+        String key = String.join("|", code);
+        if (code.isEmpty() || key.equals(GameOptions.prefs(this).getString("mods_unsupported_shown", ""))) return false;
+        GameOptions.prefs(this).edit().putString("mods_unsupported_shown", key).apply();
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(tr("Mods no compatibles"))
+                .setMessage(tr("Estos archivos de la carpeta mods son programas (.asi, .dll o .exe) y no pueden funcionar en Android: el juego es una traducción del ejecutable original. Se ignoran. Los mods de datos (coches, texturas, vinilos...) sí funcionan.\n\n%s", String.join("\n", code)))
+                .setPositiveButton(tr("Jugar así"), (dialog, which) -> play())
+                .show();
+        return true;
+    }
+
+    private boolean suggest64BitApk() {
+        if (android.os.Process.is64Bit() || Build.SUPPORTED_64_BIT_ABIS.length == 0
+                || GameOptions.prefs(this).getBoolean("abi_asked", false)) return false;
+        GameOptions.prefs(this).edit().putBoolean("abi_asked", true).apply();
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(tr("Versión de 64 bits disponible"))
+                .setMessage(tr("Tu teléfono es de 64 bits, pero tienes instalado el APK de 32 bits (armeabi-v7a). El APK arm64 va más rápido y admite drivers Turnip y PanVK. Se instala encima de esta versión y conserva tus partidas y ajustes."))
+                .setPositiveButton(tr("Descargar arm64"), (dialog, which) -> openUrl(Uri.parse(ReleaseUpdates.LATEST_PAGE)))
+                .setNegativeButton(tr("Jugar así"), (dialog, which) -> play())
+                .show();
+        return true;
+    }
 
     private boolean suggestLighterSettings() {
         if (Build.VERSION.SDK_INT < 31 || GameOptions.prefs(this).getBoolean("light_settings_asked", false)) return false;
@@ -579,6 +638,7 @@ public final class LauncherActivity extends Activity {
                 .putExtra("renderWidth", size[0]).putExtra("renderHeight", size[1])
                 .putExtra("frameCap", Integer.parseInt(GameOptions.get(this, GameOptions.FPS)))
                 .putExtra("widescreen", GameOptions.get(this, GameOptions.WIDESCREEN).equals("on"))
+                .putExtra("mods", GameOptions.get(this, GameOptions.MODS).equals("on"))
                 .putExtra("minimapTop", GameOptions.get(this, GameOptions.MINIMAP).equals("top"))
                 .putExtra("backBuffers", Integer.parseInt(GameOptions.get(this, GameOptions.LATENCY)))
                 .putExtra("cpuTextures", GameOptions.get(this, GameOptions.TEXTURES).equals("cpu"))
