@@ -101,8 +101,35 @@ final class RacingControlsView extends View {
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) { layoutControls(); }
     void setGameMode(boolean driving) {
         if(editing||lastGameMode==driving)return;
-        lastGameMode=driving;racing=driving;layoutControls();
+        lastGameMode=driving;racing=driving;layoutControls();updateMusic(driving);
     }
+    // Race music: MP3 files in <internal storage>/nfsmw/music play only while driving.
+    private android.media.MediaPlayer music;
+    private java.io.File[] tracks;
+    private int track,failures;
+    private void updateMusic(boolean play) {
+        if(!play) {if(music!=null&&music.isPlaying())music.pause();return;}
+        if(music!=null) {music.start();return;}
+        java.io.File folder=new java.io.File(android.os.Environment.getExternalStorageDirectory(),"nfsmw/music");
+        tracks=folder.listFiles((dir,name)->name.toLowerCase(java.util.Locale.ROOT).endsWith(".mp3"));
+        if(tracks==null||tracks.length==0)return;
+        java.util.Collections.shuffle(java.util.Arrays.asList(tracks));
+        track=0;failures=0;playTrack();
+    }
+    private void playTrack() {
+        if(music!=null) {music.release();music=null;}
+        if(failures>=tracks.length)return;
+        android.media.MediaPlayer next=new android.media.MediaPlayer();
+        try {
+            next.setDataSource(tracks[track].getPath());
+            next.setOnCompletionListener(p->{failures=0;skip();});
+            next.setOnErrorListener((p,what,extra)->{failures++;skip();return true;});
+            next.prepare();next.start();music=next;
+        } catch(java.io.IOException|RuntimeException e) {next.release();failures++;skip();}
+    }
+    private void skip() {track=(track+1)%tracks.length;playTrack();}
+    @Override protected void onAttachedToWindow() {super.onAttachedToWindow();if(lastGameMode)updateMusic(true);}
+    @Override protected void onDetachedFromWindow() {updateMusic(false);super.onDetachedFromWindow();}
     boolean isDriving() {return racing&&!editing&&!hiddenByGamepad;}
     /** A physical gamepad is connected: get out of the way until the screen is touched. */
     /** The pad was used while the controls were showing after a touch: get out of the way again. */
